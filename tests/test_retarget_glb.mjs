@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { Bone, Group } from "../tools/web/static/vendor/three/three.module.min.js";
 
 const base = new URL("../tools/web/static/", import.meta.url);
 const three = new URL("vendor/three/three.module.min.js", base).href;
 // Isolate the exporter's time sampling from the retarget solver and model files.
 const stub = `export function createFbxCharacterRetarget(root) {
-  return { apply(frame) {
+  return { sourceToTarget: [0], apply(frame) {
     root.children[0].position.x = frame;
     root.children[0].rotation.z = frame * .2;
     return true;
@@ -24,7 +24,25 @@ const hooks = registerHooks({
 });
 const { bakeRetargetGlb } = await import(new URL("js/retarget-export.js", base));
 const { GLTFExporter } = await import(new URL("vendor/three/vrm/GLTFExporter.js", base));
-hooks.deregister();
+after(() => hooks.deregister());
+
+test("VRM reduction samples humanoid joints even when the loader uses an ordinary transform", async () => {
+  const { bakeTargetMotion } = await import(new URL("js/target-keyframes.js", base));
+  const mesh = new Group().add(new Group());
+  const asset = {
+    kind: "vrm", clone: () => mesh.clone(),
+    getRig: root => ({ bones: root.children }), releaseClone() {},
+  };
+  const baked = await bakeTargetMotion({ asset, mesh, motion: { frames: 4 } });
+  try {
+    assert.equal(baked.nodes[1], mesh.children[0]);
+    assert.equal(baked.sourceNodes[0], 1);
+    assert.equal(baked.positions[1][9], 3);
+    assert.equal(mesh.children[0].position.x, 0);
+  } finally {
+    baked.dispose();
+  }
+});
 
 for (const sparse of [false, true]) {
   test(`retarget GLB supplies matching frame times for ${sparse ? "sparse" : "dense"} tracks`, async t => {
@@ -36,6 +54,11 @@ for (const sparse of [false, true]) {
     t.mock.method(GLTFExporter.prototype, "parseAsync", async (_, { animations }) => {
       const tracks = animations[0].tracks.filter(track => track.name.startsWith(finger.uuid + "."));
       assert.equal(tracks.length, 2);
+      const staticTracks = animations[0].tracks.filter(track => track.name.startsWith(root.uuid + "."));
+      assert.equal(staticTracks.length, 2);
+      for (const track of staticTracks) {
+        assert.deepEqual(track.times, Float32Array.from(sparse ? [0, 3] : [0, 1, 2, 3], frame => frame / 30));
+      }
       const frames = sparse ? [0, 2, 3] : [0, 1, 2, 3];
       for (const track of tracks) {
         assert.deepEqual(track.times, Float32Array.from(frames, frame => frame / 30));

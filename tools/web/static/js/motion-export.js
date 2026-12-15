@@ -3,15 +3,52 @@ import { appError, message as m, setText } from "./i18n.js";
 import * as api from "./api.js";
 import { Vector3 } from 'three';
 import { animatedCameraTransform, pelvisCameraTransform } from './paired-camera.js';
-import { scenePlacement } from './frame-sample.js';
+import { scenePlacement, placementAnchors } from './frame-sample.js';
 import { cameraAvailable, cameraStatusMessage, cameraStatusForJob } from './camera-messages.js';
 import { unzipSync, zipSync } from '../vendor/three/fbx/libs/fflate.module.js';
-import { TARGET_KEYFRAME_DEFAULTS } from './target-keyframes.js';
+import { bakeTargetMotion, reduceTargetMotion, TARGET_KEYFRAME_DEFAULTS } from './target-keyframes.js';
 
 const FORMAT_STORAGE = "flowhmr-export-format";
 const SKIN_STORAGE = "flowhmr-fbx-with-skin";
+const KEYFRAME_STORAGE = "flowhmr-export-optimize-keyframes";
 const POSE_STORAGE = "flowhmr-fbx-first-pose";
 const CAMERA_FORMATS = ['flowhmr', 'vmd', 'npz'];
+
+// An empty parameter object reuses a saved reduction (including custom tolerances).
+// For old jobs it starts the same background work as the timeline command.
+async function sourceKeyframes(id, signal) {
+  signal.throwIfAborted();
+  let summary = await api.reduceKeyframes(id, {}, signal);
+  const deadline = Date.now() + 120000;
+  while (summary.status === "running" && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 400));
+    signal.throwIfAborted();
+    summary = await api.getReducedKeyframes(id, signal);
+  }
+  signal.throwIfAborted();
+  if (!summary.available) throw appError("keyframes.failed");
+  return summary;
+}
+
+// Keep the preview cache intact, including when exporting dense motion.
+async function exportActor(actor, optimize, signal) {
+  if (!optimize) return { ...actor, keyframeCache: null };
+  if (actor.keyframeCache || actor.motion.frames < 3) return actor;
+  const isCurrent = () => !signal.aborted;
+  signal.throwIfAborted();
+  // Check the exporter's sample budget before allocating the reduction buffers.
+  const rig = actor.asset.getRig(actor.mesh);
+  const joints = (rig.manualBones ?? rig.bones).length;
+  if (actor.motion.frames * joints * 7 > 16_000_000) throw appError("retarget.export_limit");
+  const data = await bakeTargetMotion(actor, { isCurrent });
+  try {
+    const { framesByNode } = await reduceTargetMotion(data, TARGET_KEYFRAME_DEFAULTS, { isCurrent });
+    signal.throwIfAborted();
+    return { ...actor, keyframeCache: { nodes: data.nodes, framesByNode } };
+  } finally {
+    data.dispose();
+  }
+}
 
 export function initMotionExport(getBodyVariant, viewer) {
   const dialog = $("fbxExportDialog"), button = $("dlFbx"), menu = $("menuFbx");
@@ -22,6 +59,7 @@ export function initMotionExport(getBodyVariant, viewer) {
   const vmdTarget = $("vmdTarget"), characterOption = $("vmdTargetCharacter");
   const chooseCharacter = $("vmdChooseCharacter");
   const includeCamera = $('includeCamera');
+  const optimizeKeyframes = $('optimizeKeyframes');
   const formats = [...format.options];
   const currentFbxOption = formats.find(({ value }) => value === "retarget_fbx");
   let preferred = localStorage.getItem(FORMAT_STORAGE);
@@ -30,6 +68,7 @@ export function initMotionExport(getBodyVariant, viewer) {
   let pairedExport = false, formatChanged = false;
 
   skin.checked = localStorage.getItem(SKIN_STORAGE) === "on";
+  optimizeKeyframes.checked = localStorage.getItem(KEYFRAME_STORAGE) !== "off";
   const savedPose = localStorage.getItem(POSE_STORAGE);
   pose.value = ["t", "a"].includes(savedPose) ? savedPose : "none";
 
@@ -91,6 +130,8 @@ export function initMotionExport(getBodyVariant, viewer) {
     show("vmdOptions", profile === "vmd");
     const roles = targets();
     const cameraSupported = CAMERA_FORMATS.includes(profile);
+    show("exportKeyframeOptions", profile !== "npz");
+    optimizeKeyframes.disabled = !!pending || profile === "npz";
     show('pairedCameraOptions', cameraSupported);
     includeCamera.disabled = !!pending || !result;
     if (!cameraSupported) includeCamera.checked = false;
@@ -109,14 +150,14 @@ export function initMotionExport(getBodyVariant, viewer) {
     setText($("exportPeopleLabel"), m(singlePerson ? "export.select_person" : "export.select_people"));
     const busy = !!pending;
     format.disabled = peopleField.disabled = vmdTarget.disabled = chooseCharacter.disabled =
-      mixamoRig.disabled = openCharacters.disabled = skin.disabled = busy;
+      mixamoRig.disabled = openCharacters.disabled = skin.disabled = pose.disabled = busy;
     confirm.disabled = !result || !profile || busy || (pairedExport && !includeCamera.checked) || (entries.length > 0 && !selected().length)
       || ((metahuman || currentFbx) && !actor);
     setText(confirm, m(busy ? "export.preparing" : "common.export"));
   }
   function setPeople(scene) {
     single = false;
-    entries = (scene?.people ?? []).map(({ person }) => {
+    entries = (scene?.people ?? []).map(({ person, id }) => {
       const label = el("label", "fbx-export-person");
       const input = el("input");
       const dot = el("span", "person-dot");
@@ -125,7 +166,7 @@ export function initMotionExport(getBodyVariant, viewer) {
       input.value = person;
       input.checked = true;
       label.append(input, dot, el("span", "", m("person.number", { number: person })));
-      return { label, input };
+      return { label, input, id };
     });
     multiPeople = selected();
     $("fbxPeopleList").replaceChildren(...entries.map(({ label }) => label));
@@ -171,6 +212,10 @@ export function initMotionExport(getBodyVariant, viewer) {
   menu.onclick = () => button.click();
   peopleField.addEventListener("change", sync);
   includeCamera.addEventListener('change', sync);
+  optimizeKeyframes.addEventListener('change', () => {
+    localStorage.setItem(KEYFRAME_STORAGE, optimizeKeyframes.checked ? "on" : "off");
+    showError();
+  });
   vmdTarget.addEventListener("change", sync);
   mixamoRig.addEventListener("change", () => { showError(); sync(); });
   openCharacters.onclick = () => {
@@ -204,6 +249,7 @@ export function initMotionExport(getBodyVariant, viewer) {
     if (!result || confirm.disabled || pending) return;
     const { id } = result;
     const profile = format.value;
+    const optimize = profile !== "npz" && optimizeKeyframes.checked;
     const people = selected();
     preferred = profile;
     localStorage.setItem(FORMAT_STORAGE, profile);
@@ -213,24 +259,32 @@ export function initMotionExport(getBodyVariant, viewer) {
     const actor = profile === "retarget_fbx" || profile === "metahuman" || (profile === "mixamo" && mixamoRig.value !== "generic")
       ? fbxActor(profile) : null;
     if ((profile === "metahuman" || profile === "retarget_fbx") && !actor) { sync(); return; }
-    if (includeCamera.checked) {
-      const operation = pending = new AbortController();
-      showError();
-      // Preserve the user's selection while marking the operation busy.
-      sync();
-      try {
+    const operation = pending = new AbortController();
+    const { signal } = operation;
+    showError();
+    sync();
+    try {
+      if (optimize && !actor && profile !== "retarget_glb" && !targetVmd && !correctedVmd) {
+        // Scene members have independent reductions, regardless of the parent job's flag.
+        const ids = entries.length ? entries.filter(e => e.input.checked).map(e => e.id ?? id)
+          : result.hasKeyframes ? [] : [id];
+        for (const sourceId of new Set(ids)) await sourceKeyframes(sourceId, signal);
+        if (pending !== operation || result?.id !== id || !dialog.open) return;
+        if (!entries.length) result.hasKeyframes = true;
+      }
+      if (includeCamera.checked) {
         await api.prepareCamera(id, operation.signal, (status) => {
           if (dialog.open) setText($('pairedCameraHint'), cameraStatusMessage(status));
         });
         result.cameraAvailable = true;
         let files, transform = { scale: 1, translation: [0, 0, 0] };
         if (targetVmd || correctedVmd) {
-          const target = await makeVmd(vmdActors, result.filename, targetVmd, operation.signal, { withCamera: true });
+          const target = await makeVmd(vmdActors, result.filename, targetVmd, signal, { withCamera: true, optimize });
           files = target.files;
           transform = target.cameraTransform ?? transform;
         } else {
-          const url = profile === 'npz' ? api.npzUrl(id) : profile === 'vmd' ? api.motionUrl(id, 'vmd', people, !!result?.hasKeyframes)
-            : api.fbxUrl(id, skin.checked, getBodyVariant(), people, pose.value, 'flowhmr', !!result?.hasKeyframes);
+          const url = profile === 'npz' ? api.npzUrl(id) : profile === 'vmd' ? api.motionUrl(id, 'vmd', people, optimize)
+            : api.fbxUrl(id, skin.checked, getBodyVariant(), people, pose.value, 'flowhmr', optimize);
           const motion = await api.getMotionDownload(url, operation.signal);
           files = motion.type?.startsWith('application/zip')
             ? Object.entries(unzipSync(motion.bytes)).map(([name, bytes]) => ({ name, bytes }))
@@ -246,48 +300,41 @@ export function initMotionExport(getBodyVariant, viewer) {
           entries[name] = bytes;
         }
         saveExport(new Blob([zipSync(entries, { level: 1 })], { type: 'application/zip' }), `${stem}_motion_camera.zip`);
-      } catch (cause) {
-        if (!operation.signal.aborted && dialog.open) showError(cause);
-      } finally {
-        if (pending === operation) { pending = null; sync(); }
+        return;
       }
-      return;
-    }
-    if (profile === 'npz') {
-      dialog.close('export');
-      downloadFile(api.npzUrl(id));
-      return;
-    }
-    if (profile === "vrma" || (profile === "vmd" && !targetVmd && !correctedVmd)) {
-      dialog.close("export");
-      downloadFile(api.motionUrl(id, profile, people, !!result?.hasKeyframes));
-      return;
-    }
-    if (!actor && profile !== "vmd" && profile !== "retarget_glb") {
-      const advancedSkeleton = profile === "maya_adv";
-      if (!advancedSkeleton) {
-        localStorage.setItem(SKIN_STORAGE, skin.checked ? "on" : "off");
-        localStorage.setItem(POSE_STORAGE, pose.value);
+      if (profile === 'npz') {
+        dialog.close('export');
+        downloadFile(api.npzUrl(id));
+        return;
       }
-      dialog.close("export");
-      downloadFile(api.fbxUrl(id, !advancedSkeleton && skin.checked, getBodyVariant(), people,
-        advancedSkeleton ? "t" : pose.value, profile, !!result?.hasKeyframes));
-      return;
-    }
-    const operation = pending = new AbortController();
-    showError();
-    sync();
-    try {
+      if (profile === "vrma" || (profile === "vmd" && !targetVmd && !correctedVmd)) {
+        dialog.close("export");
+        downloadFile(api.motionUrl(id, profile, people, optimize));
+        return;
+      }
+      if (!actor && profile !== "vmd" && profile !== "retarget_glb") {
+        const advancedSkeleton = profile === "maya_adv";
+        if (!advancedSkeleton) {
+          localStorage.setItem(SKIN_STORAGE, skin.checked ? "on" : "off");
+          localStorage.setItem(POSE_STORAGE, pose.value);
+        }
+        dialog.close("export");
+        downloadFile(api.fbxUrl(id, !advancedSkeleton && skin.checked, getBodyVariant(), people,
+          advancedSkeleton ? "t" : pose.value, profile, optimize));
+        return;
+      }
       let exported;
       if (profile==="retarget_glb") {
         const { bakeRetargetGlb }=await import("./retarget-export.js");
         const stem=(result.filename||"FlowHMR").replace(/\.[^.]+$/,"").replace(/[<>:"/\\|?*\x00-\x1f]/g,"_").slice(0,100);
-        exported=await bakeRetargetGlb(retargeted(),stem,operation.signal);
+        const actors = [];
+        for (const member of retargeted()) actors.push(await exportActor(member, optimize, signal));
+        exported = await bakeRetargetGlb(actors, stem, signal);
       } else if (profile === "vmd") {
-        exported = await makeVmd(vmdActors, result.filename, targetVmd, operation.signal);
+        exported = await makeVmd(vmdActors, result.filename, targetVmd, signal, { optimize });
       } else {
         const { bakeTargetFbx } = await import("./retarget-fbx.js");
-        const baked = await bakeTargetFbx(actor, operation.signal, profile);
+        const baked = await bakeTargetFbx(await exportActor(actor, optimize, signal), signal, profile);
         const offersSkin = profile === "mixamo" || profile === "retarget_fbx";
         const withSkin = offersSkin && skin.checked;
         if (offersSkin) localStorage.setItem(SKIN_STORAGE, withSkin ? "on" : "off");
@@ -356,7 +403,7 @@ function vmdVisibility(ranges, sourceStart, frameCount, exportStart) {
   return visible;
 }
 
-export async function makeVmd(actors, filename, target, signal, { withCamera = false } = {}) {
+export async function makeVmd(actors, filename, target, signal, { withCamera = false, optimize = true } = {}) {
   if (!actors.length) throw appError("export.vmd_character_unavailable");
   const [solverModule, { encodePmxVmd, packPmxVmdZip, sparsifyVmd }] = await Promise.all([
     target ? import("./pmx-retarget.js") : import("./generic-vmd.js"), import("./pmx-vmd.js"),
@@ -393,9 +440,11 @@ export async function makeVmd(actors, filename, target, signal, { withCamera = f
         placement, visibleRanges, signal, onSample,
       });
       let encoded = bytes;
-      if (target && actor.keyframeParams) {
+      const anchors = placementAnchors(sceneTrack, sourceStart, motion.frames);
+      if (optimize && target) {
         encoded = await sparsifyVmd(bytes, {
-          params: actor.keyframeParams,
+          anchors,
+          params: actor.keyframeParams ?? TARGET_KEYFRAME_DEFAULTS,
           sourceToTarget: solver.sourceToTarget,
           trackBones: solver.vmd.tracks.map((track) => track.index),
           boneParents: asset.rest.bones.map((bone) => bone.parent),
@@ -405,18 +454,16 @@ export async function makeVmd(actors, filename, target, signal, { withCamera = f
           unitScale: asset.rest.unitScale,
           signal,
         });
-      } else if (!target) {
-        const source = await api.getReducedKeyframes(actor.id, signal).catch(() => null);
-        if (source?.available) {
-          const explicitTrackFrames = solver.vmd.tracks.map((track) => {
-            if (track.index === solver.vmd.rootBoneIndex || !Number.isInteger(track.sourceJoint) || track.sourceJoint < 0) {
-              return source.root_keyframes;
-            }
-            return source.bone_keyframes[track.sourceJoint];
-          });
-          encoded = await sparsifyVmd(bytes, { params: source.params ?? TARGET_KEYFRAME_DEFAULTS,
-            explicitTrackFrames, signal });
-        }
+      } else if (optimize && actor.id) {
+        const source = await sourceKeyframes(actor.id, signal);
+        const explicitTrackFrames = solver.vmd.tracks.map((track) => {
+          if (track.index === solver.vmd.rootBoneIndex || !Number.isInteger(track.sourceJoint) || track.sourceJoint < 0) {
+            return source.root_keyframes;
+          }
+          return source.bone_keyframes[track.sourceJoint];
+        });
+        encoded = await sparsifyVmd(bytes, { params: source.params ?? TARGET_KEYFRAME_DEFAULTS,
+          explicitTrackFrames, anchors, signal });
       }
       const tag = actor.person == null ? "" : `_person${actor.person}`;
       files.push({ name: `${stem}${tag}_${target ? "pmx" : "vmd"}.vmd`, bytes: encoded });

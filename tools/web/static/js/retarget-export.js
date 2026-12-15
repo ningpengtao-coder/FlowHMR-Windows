@@ -115,8 +115,8 @@ export async function bakeRetargetGlb(actors, stem, signal) {
         });
       }
       clips.push(scale,...exportData.flatMap(({node,position,rotation,time})=>[
-        new VectorKeyframeTrack(node.uuid+".position",time,position).optimize(),
-        new QuaternionKeyframeTrack(node.uuid+".quaternion",time,rotation).optimize(),
+        new VectorKeyframeTrack(node.uuid+".position",time,position),
+        new QuaternionKeyframeTrack(node.uuid+".quaternion",time,rotation),
       ]));
     }
     signal?.throwIfAborted();

@@ -26,6 +26,15 @@ export function scenePlacement(actor, sourceFrame) {
   return shots.findLast(shot => shot.start <= sourceFrame) ?? shots[0];
 }
 
+// Placement is a step at a shot boundary. Keep both sides when baking it
+// into a motion curve so interpolation cannot move the actor before the cut.
+export function placementAnchors(actor, sourceStart, frames) {
+  return (actor.placements ?? []).slice(1).flatMap(({ start }) => {
+    const frame = start - sourceStart;
+    return frame > 0 && frame < frames ? [frame - 1, frame] : [];
+  });
+}
+
 export function sceneActorVisible(actor, sourceFrame) {
   return actor.visible_ranges == null || actor.visible_ranges.some(([start, end]) => start <= sourceFrame && sourceFrame < end);
 }

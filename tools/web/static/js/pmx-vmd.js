@@ -284,7 +284,7 @@ export async function encodePmxVmd({
 export async function sparsifyVmd(bytes, {
   params = TARGET_KEYFRAME_DEFAULTS, sourceToTarget = [], trackBones = [], boneParents = [],
   rootBoneIndex = -1, contacts = null, lowerFrames = null, unitScale = 1, signal,
-  explicitTrackFrames = null,
+  explicitTrackFrames = null, anchors: placementKeys = [],
 } = {}) {
   if (!(bytes instanceof Uint8Array) || bytes.length < HEADER_BYTES + 16 ||
       !VMD_SIGNATURE.every((value, index) => value === bytes[index])) {
@@ -365,7 +365,8 @@ export async function sparsifyVmd(bytes, {
     const keep = (explicitTrackFrames ? explicitTrackFrames[trackIndex] : track.lower ? sharedLower : track.keys)
       ?.filter((frame) => frame < track.frames);
     if (!keep?.length) fail("sparse", "A sparse track has no keys.");
-    for (const index of keep) records.push(track.source[index].offset);
+    const keys = placementKeys.length ? new Set([...keep, ...placementKeys]) : keep;
+    for (const index of keys) records.push(track.source[index].offset);
     abortIfNeeded(signal);
     await new Promise((resolve) => setTimeout(resolve, 0));
   }

@@ -64,6 +64,41 @@ async function paired(start, visible, placements) {
   return { display, positions, cameraTransform };
 }
 
+test('optimization changes only the VMD bone keys, even with a paired camera', async t => {
+  const actor = { id:'example', motion:motionFixture(), fps:30, start:0, cameraStart:1198,
+    sceneTrack:{ yaw:0, offset:[0,0,0] } };
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/jobs/example/reduced-keyframes');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.body, '{}');
+    return Response.json({ available:true, root_keyframes:[0,4],
+      bone_keyframes:Array.from({length:52}, () => [0,4]) });
+  });
+  async function exportTake(optimize) {
+    const { files, cameraTransform } = await makeVmd([actor], 'take', false,
+      new AbortController().signal, { withCamera:true, optimize });
+    const bytes = files[0].bytes;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const count = view.getUint32(50, true);
+    const frames = new Set(Array.from({length:count}, (_, i) => view.getUint32(54 + 111*i + 15, true)));
+    return { bytes, count, frames:[...frames], cameraTransform };
+  }
+  const dense = await exportTake(false);
+  assert.equal(fetch.mock.callCount(), 0);
+  const sparse = await exportTake(true);
+  assert.deepEqual(dense.frames, [0,1,2,3,4]);
+  assert.deepEqual(sparse.frames, [0,4]);
+  assert.equal(sparse.count * 5, dense.count * 2);
+  assert.deepEqual(sparse.cameraTransform, dense.cameraTransform);
+  assert.deepEqual((await exportTake(false)).bytes, dense.bytes);
+  assert.equal(fetch.mock.callCount(), 1);
+  actor.sceneTrack.placements = [
+    { start:1198, yaw:0, offset:[0,0,0] },
+    { start:1200, yaw:0, offset:[.5,0,0] },
+  ];
+  assert.deepEqual((await exportTake(true)).frames, [0,1,2,4]);
+});
+
 test('paired VMD clips visibility to the actor, including gaps and fully hidden crops', async () => {
   const ranges = [[20,40],[1197,1200],[1201,1207],[1300,1320]];
   const one = await paired(0, ranges);

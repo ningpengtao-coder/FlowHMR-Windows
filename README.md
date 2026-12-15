@@ -6,6 +6,12 @@
 
 **[下载 Windows 便携版](https://github.com/xiaoerofficial021-collab/FlowHMR-Windows/releases/latest/download/FlowHMR-Windows.zip)** · [查看发布说明](https://github.com/xiaoerofficial021-collab/FlowHMR-Windows/releases/latest) · [FlowHMR 论文](https://arxiv.org/abs/2610.03691)
 
+## v0.5.1 更新
+
+- **优化关键帧**　「导出动作」新增开关，默认开启，并记住上次选择。已精简过的动作会沿用已有结果或参数，不会重复压缩。未精简的动作会在导出时自动优化。
+- **逐帧导出**　关闭开关，即使时间轴已精简，也能从原始动作逐帧导出，无需重新识别视频。切换开关不会改变预览、原始 NPZ 或摄像机曲线。
+- **导出修复**　修复部分 VRM 角色优化后无法导出 GLB 的问题。调整重定向动作的关键帧精简方式，保留切镜前后的关键帧，减少人物提前滑动。
+
 ## v0.5.0 更新
 
 - **手指重定向**　握拳、伸指时指节扭曲和抖动更少，修复了部分 PMX 模型拇指弯曲异常的问题。
@@ -18,7 +24,7 @@
 - **导出修复**　改善 VMD、FBX、GLB 和多镜头相机导出。
 - **自动更新**　可分别开关自动检查和弹窗提醒，也可只忽略某个版本。
 
-[完整更新说明](docs/release-windows.md) · [上一版 v0.4.3](docs/release-windows-v0.4.3.md)
+[完整更新说明](docs/release-windows.md) · [v0.4.3 更新说明](docs/release-windows-v0.4.3.md)
 
 ## MMD 动作导出与可选 Blender 插件
 

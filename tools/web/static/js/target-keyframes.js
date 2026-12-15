@@ -331,11 +331,18 @@ export async function reduceTargetMotion(data, params, { isCurrent = () => true,
   } };
 }
 
-function collectNodes(root) {
+function collectNodes(root, asset) {
   const bones = [], seen = new Set();
   for (const bone of root.skeleton?.bones ?? []) if (!seen.has(bone)) { seen.add(bone); bones.push(bone); }
+  // VRM humanoid joints can be ordinary glTF nodes rather than Three.js Bones.
+  // Sample the same nodes as the GLB exporter, including unweighted joints.
+  const rig = asset.kind === "vrm" ? asset.getRig(root) : null;
+  const humanoid = new Set(rig?.manualBones ?? rig?.bones);
   root.traverse((node) => {
-    if (node.isBone && !seen.has(node)) { seen.add(node); bones.push(node); }
+    if (node !== root && (node.isBone || humanoid.has(node)) && !seen.has(node)) {
+      seen.add(node);
+      bones.push(node);
+    }
   });
   return [root, ...bones];
 }
@@ -349,7 +356,7 @@ export async function bakeTargetMotion(entry, { isCurrent = () => true, onProgre
     solver = isPmx ? module.createPmxRetarget(sampleRoot, entry.asset.rest, entry.motion, { poseOffsets: entry.poseOffsets })
       : module.createFbxCharacterRetarget(sampleRoot, entry.asset, entry.motion,
         { poseOffsets: entry.poseOffsets, libraryId: entry.libraryId });
-    const sampleNodes = collectNodes(sampleRoot), nodes = collectNodes(entry.mesh);
+    const sampleNodes = collectNodes(sampleRoot, entry.asset), nodes = collectNodes(entry.mesh, entry.asset);
     if (sampleNodes.length !== nodes.length) throw new Error("Target clone hierarchy mismatch");
     const frames = entry.motion.frames;
     const positions = sampleNodes.map(() => new Float32Array(frames * 3));

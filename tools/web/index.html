@@ -720,6 +720,13 @@
       </select>
     </label>
     <p class="setting-help export-format-hint" id="motionExportHint"></p>
+    <div id="exportKeyframeOptions">
+      <label class="fbx-export-skin">
+        <input type="checkbox" id="optimizeKeyframes" aria-describedby="exportKeyframeHint" checked>
+        <span data-i18n="export.sparse_keyframes">优化关键帧</span>
+      </label>
+      <p class="setting-help" id="exportKeyframeHint" data-i18n="export.sparse_keyframes_hint">开启后精简动作关键帧，关闭则逐帧导出。原动作不变。</p>
+    </div>
     <div id="pairedCameraOptions">
       <label class="fbx-export-skin"><input type="checkbox" id="includeCamera"> <span data-i18n="export.include_camera">同时导出摄像机</span></label>
       <p class="setting-help" id="pairedCameraHint"></p>

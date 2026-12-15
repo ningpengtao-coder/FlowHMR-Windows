@@ -2366,7 +2366,7 @@ export function initViewer(preview) {
       if (entry?.asset.kind !== "fbx" || (profile === "retarget_fbx"
         ? entry.asset.profile === "custom" && !entry.poseOffsets?.retarget
         : entry.asset.profile !== profile)) return null;
-      return { asset:entry.asset, libraryId:entry.libraryId, motion:entry.motion, poseOffsets:entry.poseOffsets,
+      return { asset:entry.asset, mesh:entry.mesh, libraryId:entry.libraryId, motion:entry.motion, poseOffsets:entry.poseOffsets,
         sceneTrack:actor.sceneTrack, sourceStart:sourceStart(actor.meta),
         keyframeCache: targetKeyframeCache?.actorId === actor.id && targetKeyframeCache.asset === entry.asset
           ? targetKeyframeCache : entry.targetKeyframeCache ?? null };

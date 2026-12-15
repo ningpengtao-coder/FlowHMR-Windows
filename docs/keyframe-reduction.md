@@ -79,8 +79,9 @@ zoom/pan the time window and visible bone rows, and the playhead stays synced wi
 the local window. Timeline shortcuts: Space plays, wheel zooms time, Shift+wheel
 zooms channels, middle-drag pans the channel viewport.
 
-The motion export dialog uses reduced data whenever it is available; there is no
-separate export checkbox:
+**Optimize keyframes** in the motion export dialog is on by default. The app
+remembers the last choice. Turn it off to write every motion frame, even when a
+reduction is cached. This leaves the preview and its reduction settings intact.
 
 - Source `keyframes.npz` drives FlowHMR, generic Mixamo/Maya/MetaHuman template,
   generic VMD and VRMA exports. Scene exports read the corresponding person's
@@ -89,9 +90,8 @@ separate export checkbox:
   final pose, including root TRS, drives current-character FBX, Mixamo/MetaHuman,
   PMX VMD and VRM GLB exports. The target cache is session-local and is cleared
   when the character or retarget parameters change.
-- If the relevant source/target reduction has not been run, that export keeps
-  the complete dense animation. The raw NPZ remains dense for later retargeting
-  and re-reduction.
+- With optimization enabled, the exporter reuses existing keys or computes them
+  on demand. Raw NPZ data and camera curves are unaffected by the switch.
 
 The target reducer uses shared root/lower-body keys, contact and snap anchors,
 and world-space foot-error validation. Static channels are omitted from the

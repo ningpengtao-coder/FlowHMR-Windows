@@ -1,7 +1,7 @@
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { createFbxCharacterRetarget } from "./fbx-character-retarget.js";
 import { appError } from "./i18n.js";
-import { scenePlacement } from "./frame-sample.js";
+import { scenePlacement, placementAnchors } from "./frame-sample.js";
 
 // Use the preview's solver, then express its poses in the original FBX
 // hierarchy. The FBX writer can keep the original bind pose, names and axes.
@@ -118,10 +118,18 @@ export async function bakeTargetFbx({asset, libraryId, motion, poseOffsets, offs
         }
         return [JSON.stringify(parts), index];
       }));
-      keyframeFrames = paths.map((path) => {
+      const anchors = placementAnchors(sceneTrack, sourceStart, motion.frames);
+      let dense;
+      keyframeFrames = paths.map((path, i) => {
         const index = byPath.get(JSON.stringify(path));
+        // FBX can have animated non-bone transforms between two joints.
+        // They have no bone reduction, so keep their original samples.
+        if (index === undefined && !tracks[i].node.isBone) {
+          return dense ??= Array.from({ length: motion.frames }, (_, frame) => frame);
+        }
         if (index === undefined) throw appError("retarget.export_failed");
-        return keyframeCache.framesByNode[index];
+        const frames = keyframeCache.framesByNode[index];
+        return anchors.length ? [...new Set([...frames, ...anchors])].sort((a, b) => a - b) : frames;
       });
     }
     return {paths, samples, keyframeFrames};
